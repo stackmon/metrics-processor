@@ -330,7 +330,7 @@ environments:
 The health API answers "Environment for service not supported" (409) when a flag metric
 used by the service is not defined for the requested environment. Leaving a service out
 of an environment is valid: the reporter skips those pairs and lists them once at startup
-(`services have no flag metrics for this environment and will not be queried`).
+(`services with flag metrics missing for this environment will not be queried`).
 
 If a service you expect to be evaluated shows up there:
 

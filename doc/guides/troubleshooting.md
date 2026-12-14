@@ -415,8 +415,8 @@ flag_metrics:
 
 **Related logs:**
 ```
-DEBUG cloudmon_metrics::common: Service compute has flag metrics that are not defined for env staging
-INFO cloudmon_metrics_reporter: services have no flag metrics for this environment and will not be queried environment="staging" skipped_count=1 skipped_services=["compute"]
+DEBUG cloudmon_metrics::common: Can not find metrics ["compute.api_down"] of service compute for env staging
+INFO cloudmon_metrics_reporter: services with flag metrics missing for this environment will not be queried environment="staging" skipped_count=1 skipped_services=["compute"]
 ```
 
 ---
