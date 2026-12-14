@@ -391,9 +391,15 @@ DEBUG cloudmon_metrics::api::v1: Processing query HealthQuery { service: "unknow
 ```
 HTTP Status: 409 Conflict
 
-**Cause:** The requested environment isn't configured for the service.
+**Cause:** At least one flag metric used by the service's health metric is not defined
+for the requested environment.
 
-**Solution:**
+A service that is not monitored in every environment is valid configuration. The
+reporter does not query such pairs: it lists them once at startup and skips them on
+every cycle. A 409 on a direct API call means the caller asked for one of those pairs.
+
+**Solution:** If the service should be evaluated in that environment, list the
+environment on every flag metric the service uses:
 ```yaml
 environments:
   - name: production  # Must be listed here
@@ -409,7 +415,8 @@ flag_metrics:
 
 **Related logs:**
 ```
-DEBUG cloudmon_metrics::common: Can not find metric api_down for env staging
+DEBUG cloudmon_metrics::common: Service compute has flag metrics that are not defined for env staging
+INFO cloudmon_metrics_reporter: services have no flag metrics for this environment and will not be queried environment="staging" skipped_count=1 skipped_services=["compute"]
 ```
 
 ---

@@ -34,27 +34,27 @@ pub async fn get_service_health(
     if !state.health_metrics.contains_key(service) {
         return Err(CloudMonError::ServiceNotSupported);
     }
+    if !state.service_supports_env(service, environment) {
+        tracing::debug!(
+            "Service {} has flag metrics that are not defined for env {}",
+            service,
+            environment
+        );
+        return Err(CloudMonError::EnvNotSupported);
+    }
     let hm_config = state.health_metrics.get(service).unwrap();
     let metric_names: Vec<String> = hm_config.metrics.clone();
 
     tracing::trace!("Requesting metrics {:?}", metric_names);
     let mut graphite_targets: HashMap<String, String> = HashMap::new();
-    // Construct target=>query map
+    // Construct target=>query map; service_supports_env guarantees every flag metric has env
     for metric_name in metric_names.iter() {
-        if let Some(metric) = state.flag_metrics.get(metric_name) {
-            match metric.get(environment) {
-                Some(m) => {
-                    graphite_targets.insert(metric_name.clone(), m.query.clone());
-                }
-                _ => {
-                    tracing::debug!(
-                        "Can not find metric {} for env {}",
-                        metric_name,
-                        environment
-                    );
-                    return Err(CloudMonError::EnvNotSupported);
-                }
-            };
+        if let Some(m) = state
+            .flag_metrics
+            .get(metric_name)
+            .and_then(|metric| metric.get(environment))
+        {
+            graphite_targets.insert(metric_name.clone(), m.query.clone());
         }
     }
     tracing::debug!("Requesting Graphite {:?}", graphite_targets);

@@ -12,7 +12,7 @@ use cloudmon_metrics::sd::{
     build_auth_headers, build_component_id_cache, build_incident_data, create_incident,
     fetch_components, find_component_id, merge_component_attributes, Component, ComponentAttribute,
 };
-use cloudmon_metrics::{api::v1::ServiceHealthResponse, config::Config};
+use cloudmon_metrics::{api::v1::ServiceHealthResponse, config::Config, types::AppState};
 
 use reqwest::ClientBuilder;
 
@@ -128,6 +128,25 @@ async fn metric_watcher(
             }
         }
     }
+
+    // The convertor answers 409 "Environment for service not supported" for every service
+    // whose flag metrics do not cover an environment. Such pairs are valid configuration
+    // (a service that is not monitored in a region), so work them out once, log them once
+    // and do not query them, instead of logging an error for each one on every cycle.
+    let mut health_state = AppState::new(config.clone());
+    health_state.process_config();
+    for env in config.environments.iter() {
+        let skipped = health_state.unsupported_services(&env.name);
+        if !skipped.is_empty() {
+            tracing::info!(
+                environment = env.name.as_str(),
+                skipped_count = skipped.len(),
+                skipped_services = ?skipped,
+                "services have no flag metrics for this environment and will not be queried"
+            );
+        }
+    }
+
     let sdb_config = config
         .status_dashboard
         .as_ref()
@@ -203,6 +222,9 @@ async fn metric_watcher(
             // For every component (health_metric service)
             for component in config.health_metrics.iter() {
                 tracing::trace!("Component {:?}", component.0);
+                if !health_state.service_supports_env(&env.name, component.0) {
+                    continue;
+                }
                 // Query metric-convertor for the status (includes metric states and matched expression)
                 match req_client
                     .get(format!(

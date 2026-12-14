@@ -271,6 +271,35 @@ impl AppState {
         }
         self.environments = self.config.environments.clone();
     }
+
+    /// Whether the health of `service` can be evaluated in `environment`.
+    ///
+    /// Every flag metric the service's health metric uses must be defined for the
+    /// environment; names that are not flag metrics do not restrict it. This is the rule
+    /// `common::get_service_health` enforces with `CloudMonError::EnvNotSupported`, and the
+    /// reporter uses it to skip pairs the convertor would reject.
+    pub fn service_supports_env(&self, service: &str, environment: &str) -> bool {
+        match self.health_metrics.get(service) {
+            Some(health) => health.metrics.iter().all(|metric| {
+                self.flag_metrics
+                    .get(metric)
+                    .is_none_or(|envs| envs.contains_key(environment))
+            }),
+            None => false,
+        }
+    }
+
+    /// Health metric services that cannot be evaluated in `environment`, sorted by name.
+    pub fn unsupported_services(&self, environment: &str) -> Vec<String> {
+        let mut services: Vec<String> = self
+            .health_metrics
+            .keys()
+            .filter(|service| !self.service_supports_env(service, environment))
+            .cloned()
+            .collect();
+        services.sort();
+        services
+    }
 }
 
 #[cfg(test)]
@@ -626,6 +655,102 @@ mod test {
         assert_eq!(1, health_metric.expressions[0].weight);
         assert_eq!("cpu && memory", health_metric.expressions[1].expression);
         assert_eq!(3, health_metric.expressions[1].weight);
+    }
+
+    /// Two environments; srvA has flag metrics in both, srvB only in env1, srvC names a
+    /// metric that is not a flag metric at all.
+    fn env_support_state() -> types::AppState {
+        let config_str = "
+        datasource:
+          url: 'https://graphite.example.com'
+        server:
+          port: 3000
+        metric_templates:
+          tmpl:
+            query: $environment.$service.count
+            op: lt
+            threshold: 1
+        environments:
+          - name: env1
+          - name: env2
+        flag_metrics:
+          - name: down
+            service: srvA
+            template:
+              name: tmpl
+            environments:
+              - name: env1
+              - name: env2
+          - name: down
+            service: srvB
+            template:
+              name: tmpl
+            environments:
+              - name: env1
+          - name: slow
+            service: srvB
+            template:
+              name: tmpl
+            environments:
+              - name: env1
+              - name: env2
+        health_metrics:
+          srvA:
+            service: srvA
+            category: compute
+            metrics:
+              - srvA.down
+            expressions:
+              - expression: 'srvA.down'
+                weight: 2
+          srvB:
+            service: srvB
+            category: compute
+            metrics:
+              - srvB.down
+              - srvB.slow
+            expressions:
+              - expression: 'srvB.down || srvB.slow'
+                weight: 1
+          srvC:
+            service: srvC
+            category: compute
+            metrics:
+              - srvC.not_a_flag_metric
+            expressions:
+              - expression: 'srvC.not_a_flag_metric'
+                weight: 1
+        ";
+        let mut state = types::AppState::new(config::Config::from_config_str(config_str));
+        state.process_config();
+        state
+    }
+
+    #[test]
+    fn test_service_supports_env() {
+        let state = env_support_state();
+
+        assert!(state.service_supports_env("srvA", "env1"));
+        assert!(state.service_supports_env("srvA", "env2"));
+        assert!(state.service_supports_env("srvB", "env1"));
+        // One of srvB's flag metrics is missing env2, so the convertor cannot evaluate it
+        assert!(!state.service_supports_env("srvB", "env2"));
+        // Metrics that are not flag metrics do not restrict the environments
+        assert!(state.service_supports_env("srvC", "env2"));
+        assert!(!state.service_supports_env("srvA", "unknown-env"));
+        assert!(!state.service_supports_env("unknown-service", "env1"));
+    }
+
+    #[test]
+    fn test_unsupported_services() {
+        let state = env_support_state();
+
+        assert!(state.unsupported_services("env1").is_empty());
+        assert_eq!(vec!["srvB".to_string()], state.unsupported_services("env2"));
+        assert_eq!(
+            vec!["srvA".to_string(), "srvB".to_string()],
+            state.unsupported_services("unknown-env")
+        );
     }
 }
 
