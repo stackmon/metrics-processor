@@ -1,0 +1,15 @@
+---
+# eco2/check is the required status check on main. GitHub Actions keeps
+# running fmt, clippy, coverage and the image build; Zuul runs the tests.
+- project:
+    merge-mode: squash-merge
+    check:
+      jobs:
+        - rust-test:
+            vars:
+              rust_cargo_command: test --all-targets
+    gate:
+      jobs:
+        - rust-test:
+            vars:
+              rust_cargo_command: test --all-targets
