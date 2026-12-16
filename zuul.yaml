@@ -1,15 +1,19 @@
 ---
-# eco2/check is the required status check on main. GitHub Actions keeps
-# running fmt, clippy, coverage and the image build; Zuul runs the tests.
+# eco2/check is the required status check on main. GitHub Actions runs fmt,
+# clippy, tests, coverage and the image build; Zuul also runs the tests.
+# rust-test has no nodeset of its own (base: nodes: []), so set the pod here;
+# without it the hosts: all playbooks match nothing and the job is a no-op.
 - project:
     merge-mode: squash-merge
     check:
       jobs:
         - rust-test:
+            nodeset: zuul-debian
             vars:
               rust_cargo_command: test --all-targets
     gate:
       jobs:
         - rust-test:
+            nodeset: zuul-debian
             vars:
               rust_cargo_command: test --all-targets
