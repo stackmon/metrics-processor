@@ -327,10 +327,15 @@ environments:
 
 ### Environment Not Found
 
-If you see "Environment for service not supported" errors:
+The health API answers "Environment for service not supported" (409) when a flag metric
+used by the service is not defined for the requested environment. Leaving a service out
+of an environment is valid: the reporter skips those pairs and lists them once at startup
+(`services with flag metrics missing for this environment will not be queried`).
+
+If a service you expect to be evaluated shows up there:
 
 1. Verify the environment is defined in `environments`
-2. Check the environment name matches in `flag_metrics`
+2. Check that every flag metric the service uses lists the environment
 3. Ensure consistent spelling and case
 
 ### Missing Metrics for Environment

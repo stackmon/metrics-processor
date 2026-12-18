@@ -76,13 +76,23 @@ let cache = build_component_id_cache(components);
 
 ### 2. Polling Loop
 
-The reporter runs an infinite loop with 60-second intervals:
+Before the loop starts, the reporter works out once which health metric services each
+environment can be evaluated in: every flag metric a service uses must be defined for the
+environment. The remaining services are logged once per environment
+(`services with flag metrics missing for this environment will not be queried`) and are
+not queried, because the convertor would answer them with
+409 "Environment for service not supported".
+
+The reporter then runs an infinite loop with 60-second intervals:
 
 ```rust
+// Once at startup
+let queried = environments.map(|env| (env, state.supported_services(env)));
+
 loop {
-    // For each environment and service
+    // For each environment and the services it can be evaluated in
     for env in environments {
-        for service in services {
+        for service in queried[env] {
             let health = query_convertor(service, env).await?;
             
             if health.impact > 0 {

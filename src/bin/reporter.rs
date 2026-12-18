@@ -12,7 +12,7 @@ use cloudmon_metrics::sd::{
     build_auth_headers, build_component_id_cache, build_incident_data, create_incident,
     fetch_components, find_component_id, merge_component_attributes, Component, ComponentAttribute,
 };
-use cloudmon_metrics::{api::v1::ServiceHealthResponse, config::Config};
+use cloudmon_metrics::{api::v1::ServiceHealthResponse, config::Config, types::AppState};
 
 use reqwest::ClientBuilder;
 
@@ -128,6 +128,27 @@ async fn metric_watcher(
             }
         }
     }
+
+    // The convertor answers 409 "Environment for service not supported" for every service
+    // with flag metrics missing for an environment. Such pairs are valid configuration
+    // (a service that is not monitored in a region), so work out once which services each
+    // environment queries, log the skipped ones once, and loop over the queried ones only.
+    let mut health_state = AppState::new(config.clone());
+    health_state.process_config();
+    let mut queried_services: HashMap<String, Vec<String>> = HashMap::new();
+    for env in config.environments.iter() {
+        let skipped = health_state.unsupported_services(&env.name);
+        if !skipped.is_empty() {
+            tracing::info!(
+                environment = env.name.as_str(),
+                skipped_count = skipped.len(),
+                skipped_services = ?skipped,
+                "services with flag metrics missing for this environment will not be queried"
+            );
+        }
+        queried_services.insert(env.name.clone(), health_state.supported_services(&env.name));
+    }
+
     let sdb_config = config
         .status_dashboard
         .as_ref()
@@ -200,9 +221,9 @@ async fn metric_watcher(
         // For every env from config
         for env in config.environments.iter() {
             tracing::trace!("env {:?}", env);
-            // For every component (health_metric service)
-            for component in config.health_metrics.iter() {
-                tracing::trace!("Component {:?}", component.0);
+            // For every health_metric service the convertor can evaluate in this env
+            for service in queried_services.get(&env.name).into_iter().flatten() {
+                tracing::trace!("Service {:?}", service);
                 // Query metric-convertor for the status (includes metric states and matched expression)
                 match req_client
                     .get(format!(
@@ -212,7 +233,7 @@ async fn metric_watcher(
                     // Query env/service for time [query_from...query_to]
                     .query(&[
                         ("environment", env.name.clone()),
-                        ("service", component.0.clone()),
+                        ("service", service.clone()),
                         ("from", config.health_query.query_from.clone()),
                         ("to", config.health_query.query_to.clone()),
                     ])
@@ -235,7 +256,7 @@ async fn metric_watcher(
                                             let comp = components
                                                 .get(&env.name)
                                                 .unwrap()
-                                                .get(component.0)
+                                                .get(service)
                                                 .unwrap();
 
                                             // T017: Find component ID in cache (cache miss detection)
@@ -246,7 +267,7 @@ async fn metric_watcher(
                                             if component_id.is_none() {
                                                 tracing::info!(
                                                     component_name = comp.name.as_str(),
-                                                    service = component.0.as_str(),
+                                                    service = service.as_str(),
                                                     environment = env.name.as_str(),
                                                     "component not found in cache, attempting cache refresh"
                                                 );
@@ -320,7 +341,7 @@ async fn metric_watcher(
                                                     // Include full decision context: query parameters, metric details, matched expression
                                                     tracing::info!(
                                                         environment = env.name.as_str(),
-                                                        service = component.0.as_str(),
+                                                        service = service.as_str(),
                                                         component_name = comp.name.as_str(),
                                                         component_id = id,
                                                         query_from = config.health_query.query_from.as_str(),
@@ -353,7 +374,7 @@ async fn metric_watcher(
                                                                     tracing::error!(
                                                                         error = %e,
                                                                         component_id = id,
-                                                                        service = component.0
+                                                                        service = service
                                                                             .as_str(),
                                                                         environment = env
                                                                             .name
@@ -367,7 +388,7 @@ async fn metric_watcher(
                                                             tracing::error!(
                                                                 error = %e,
                                                                 component_id = id,
-                                                                service = component.0.as_str(),
+                                                                service = service.as_str(),
                                                                 environment = env.name.as_str(),
                                                                 "failed to obtain authorization headers, skipping incident creation"
                                                             );
@@ -378,7 +399,7 @@ async fn metric_watcher(
                                                     // T019, T020: Warning logging and continue to next service
                                                     tracing::warn!(
                                                         component_name = comp.name.as_str(),
-                                                        service = component.0.as_str(),
+                                                        service = service.as_str(),
                                                         environment = env.name.as_str(),
                                                         "component not found in cache even after refresh, skipping incident creation"
                                                     );

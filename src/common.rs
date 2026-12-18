@@ -34,27 +34,29 @@ pub async fn get_service_health(
     if !state.health_metrics.contains_key(service) {
         return Err(CloudMonError::ServiceNotSupported);
     }
+    let missing = state.missing_flag_metrics(service, environment);
+    if !missing.is_empty() {
+        tracing::debug!(
+            "Can not find metrics {:?} of service {} for env {}",
+            missing,
+            service,
+            environment
+        );
+        return Err(CloudMonError::EnvNotSupported);
+    }
     let hm_config = state.health_metrics.get(service).unwrap();
     let metric_names: Vec<String> = hm_config.metrics.clone();
 
     tracing::trace!("Requesting metrics {:?}", metric_names);
     let mut graphite_targets: HashMap<String, String> = HashMap::new();
-    // Construct target=>query map
+    // Construct target=>query map; every flag metric of the service has env (checked above)
     for metric_name in metric_names.iter() {
-        if let Some(metric) = state.flag_metrics.get(metric_name) {
-            match metric.get(environment) {
-                Some(m) => {
-                    graphite_targets.insert(metric_name.clone(), m.query.clone());
-                }
-                _ => {
-                    tracing::debug!(
-                        "Can not find metric {} for env {}",
-                        metric_name,
-                        environment
-                    );
-                    return Err(CloudMonError::EnvNotSupported);
-                }
-            };
+        if let Some(m) = state
+            .flag_metrics
+            .get(metric_name)
+            .and_then(|metric| metric.get(environment))
+        {
+            graphite_targets.insert(metric_name.clone(), m.query.clone());
         }
     }
     tracing::debug!("Requesting Graphite {:?}", graphite_targets);
@@ -957,6 +959,69 @@ mod tests {
             CloudMonError::EnvNotSupported => {
                 // Expected error type
             }
+            other => panic!("Expected EnvNotSupported, got {:?}", other),
+        }
+    }
+
+    // Partial coverage: one of two flag metrics lacks the environment
+    #[tokio::test]
+    async fn test_partially_covered_environment_error() {
+        let config = crate::config::Config::from_config_str(
+            "
+        datasource:
+          url: 'http://127.0.0.1:1'
+        server:
+          port: 3000
+        metric_templates:
+          tmpl:
+            query: $environment.$service.count
+            op: lt
+            threshold: 1
+        environments:
+          - name: env1
+          - name: env2
+        flag_metrics:
+          - name: down
+            service: srv
+            template:
+              name: tmpl
+            environments:
+              - name: env1
+          - name: slow
+            service: srv
+            template:
+              name: tmpl
+            environments:
+              - name: env1
+              - name: env2
+        health_metrics:
+          srv:
+            service: srv
+            category: compute
+            metrics:
+              - srv.down
+              - srv.slow
+            expressions:
+              - expression: 'srv.down || srv.slow'
+                weight: 1
+        ",
+        );
+        let mut state = AppState::new(config);
+        state.process_config();
+
+        // Returns before any Graphite request: the datasource URL is unreachable on purpose
+        let result = get_service_health(
+            &state,
+            "srv",
+            "env2",
+            "2024-01-01T00:00:00Z",
+            "2024-01-01T01:00:00Z",
+            100,
+        )
+        .await;
+
+        match result {
+            Err(CloudMonError::EnvNotSupported) => {}
             other => panic!("Expected EnvNotSupported, got {:?}", other),
         }
     }
